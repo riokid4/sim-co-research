@@ -280,7 +280,7 @@ def select_live_nim_model(nvidia_api_key: str) -> str:
                 resp = requests.post(
                     NIM_API_URL,
                     headers={"Authorization": f"Bearer {nvidia_api_key}", "Content-Type": "application/json"},
-                    json={"model": candidate, "messages": [{"role": "user", "content": "Reply with OK"}], "temperature": 0.0, "max_tokens": 16},
+                    json={"model": candidate, "messages": [{"role": "user", "content": "Reply with OK"}], "temperature": 0.0, "max_tokens": 256},
                     timeout=60,
                 )
             except requests.RequestException as exc:
@@ -290,8 +290,9 @@ def select_live_nim_model(nvidia_api_key: str) -> str:
                 last_err = f"{candidate}: {exc}"
                 continue
             if resp.ok:
-                reply = resp.json()["choices"][0]["message"]["content"].strip()
-                print(f"[Health] NVIDIA NIM live ({candidate}): {reply}", flush=True)
+                msg = (resp.json().get("choices") or [{}])[0].get("message") or {}
+                reply = (msg.get("content") or msg.get("reasoning_content") or "").strip()
+                print(f"[Health] NVIDIA NIM live ({candidate}): {reply[:80]}", flush=True)
                 return candidate
             if resp.status_code in (429, 500, 502, 503, 504):
                 wait_s = 4 * (2 ** attempt)
