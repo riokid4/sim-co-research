@@ -31,6 +31,14 @@ NUM_ITERATIONS = int(os.environ.get("RATS_NUM_ITERATIONS", "3"))
 RESUME_FROM_DIR = os.environ.get("RATS_RESUME_FROM_DIR", "").strip()
 PREBUILT_VENVS_DIR = os.environ.get("PREBUILT_VENVS_DIR", "").strip()
 NIM_MODEL = os.environ.get("NIM_MODEL", "moonshotai/kimi-k3.1-pro")
+NIM_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.environ.get(
+        "NIM_FALLBACK_MODELS",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b",
+    ).split(",")
+    if m.strip()
+]
 NIM_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 
 PINNED_SUBMODULES = {
@@ -262,17 +270,35 @@ print("BOOTSTRAP_OK")
     subprocess.run([ms_py, "-c", code], env=ms_env, check=True)
 
 
-def verify_services_ready(nvidia_api_key: str) -> None:
-    """Verify real HTTP liveness of all services without synthetic/dummy payloads."""
-    r_nim = requests.post(
-        NIM_API_URL,
-        headers={"Authorization": f"Bearer {nvidia_api_key}", "Content-Type": "application/json"},
-        json={"model": NIM_MODEL, "messages": [{"role": "user", "content": "Reply with OK"}], "temperature": 0.0, "max_tokens": 16},
-        timeout=60,
-    )
-    r_nim.raise_for_status()
-    print("[Health] NVIDIA NIM live:", r_nim.json()["choices"][0]["message"]["content"].strip(), flush=True)
+def select_live_nim_model(nvidia_api_key: str) -> str:
+    """Probe NVIDIA NIM upfront (with retry + fallback) before booting local services."""
+    candidates = [NIM_MODEL] + [m for m in NIM_FALLBACK_MODELS if m != NIM_MODEL]
+    last_err = ""
+    for candidate in candidates:
+        for attempt in range(3):
+            resp = requests.post(
+                NIM_API_URL,
+                headers={"Authorization": f"Bearer {nvidia_api_key}", "Content-Type": "application/json"},
+                json={"model": candidate, "messages": [{"role": "user", "content": "Reply with OK"}], "temperature": 0.0, "max_tokens": 16},
+                timeout=60,
+            )
+            if resp.ok:
+                reply = resp.json()["choices"][0]["message"]["content"].strip()
+                print(f"[Health] NVIDIA NIM live ({candidate}): {reply}", flush=True)
+                return candidate
+            if resp.status_code in (429, 502, 503, 504):
+                wait_s = 4 * (2 ** attempt)
+                print(f"[Health] NIM {candidate} returned HTTP {resp.status_code}; retrying in {wait_s}s...", flush=True)
+                time.sleep(wait_s)
+                last_err = f"{candidate}: HTTP {resp.status_code} {resp.text[:200]}"
+                continue
+            last_err = f"{candidate}: HTTP {resp.status_code} {resp.text[:200]}"
+            break
+    raise RuntimeError(f"No NVIDIA NIM model responded cleanly: {last_err}")
 
+
+def verify_services_ready() -> None:
+    """Verify real HTTP liveness of all local services without synthetic/dummy payloads."""
     for name, url in [
         ("NIM Proxy", "http://127.0.0.1:8111/health"),
         ("Molmo-7B", "http://127.0.0.1:8122/health"),
@@ -328,6 +354,7 @@ def main() -> None:
     configure_caches()
     hf_token = load_secret("HF_TOKEN")
     nvidia_api_key = load_secret("NVIDIA_API_KEY")
+    active_nim_model = select_live_nim_model(nvidia_api_key)
 
     restore_prebuilt_venvs()
     setup_system_and_repos()
@@ -442,10 +469,16 @@ def main() -> None:
             port=8111,
             timeout_s=30,
             log_path=Path("/tmp/nim_rats_proxy.log"),
-            env={**os.environ, "NIM_API_URL": NIM_API_URL, "NVIDIA_API_KEY": nvidia_api_key, "NIM_MODEL": NIM_MODEL},
+            env={
+                **os.environ,
+                "NIM_API_URL": NIM_API_URL,
+                "NVIDIA_API_KEY": nvidia_api_key,
+                "NIM_MODEL": active_nim_model,
+                "NIM_FALLBACK_MODELS": ",".join(NIM_FALLBACK_MODELS),
+            },
         )
 
-        verify_services_ready(nvidia_api_key)
+        verify_services_ready()
         install_stage_b_config()
         write_proxy_route_marker()
 
@@ -454,7 +487,7 @@ def main() -> None:
             print(f"[Resume] Restoring prior run state from {RESUME_FROM_DIR} -> {OUT_DIR}", flush=True)
             shutil.copytree(RESUME_FROM_DIR, OUT_DIR, dirs_exist_ok=True)
 
-        hosted_tag = f"hosted/{NIM_MODEL}"
+        hosted_tag = f"hosted/{active_nim_model}"
         rats_env = {
             k: v for k, v in os.environ.items()
             if k not in ("OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
@@ -495,7 +528,7 @@ def main() -> None:
         if RESUME_FROM_DIR and Path(RESUME_FROM_DIR).exists():
             rats_cmd.extend(["--resume", str(OUT_DIR), "--skip-completed"])
 
-        print(f"\n=== LAUNCHING {NUM_ITERATIONS} LIVE RATs PLAY ITERATIONS ({NIM_MODEL}) ===", flush=True)
+        print(f"\n=== LAUNCHING {NUM_ITERATIONS} LIVE RATs PLAY ITERATIONS ({active_nim_model}) ===", flush=True)
         proc = subprocess.Popen(
             rats_cmd,
             cwd=str(RATS_DIR),
