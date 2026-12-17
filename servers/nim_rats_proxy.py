@@ -17,7 +17,7 @@ FALLBACK_MODELS = [
     m.strip()
     for m in os.environ.get(
         "NIM_FALLBACK_MODELS",
-        "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b,thinkingmachines/inkling-2-small,thinkingmachines/inkling-2-mini",
     ).split(",")
     if m.strip()
 ]
@@ -78,22 +78,35 @@ def chat_completions(req: ChatRequest) -> dict[str, Any]:
             "max_tokens": req.max_tokens,
         }
         for attempt in range(3):
-            resp = requests.post(
-                NIM_API_URL,
-                headers={
-                    "Authorization": f"Bearer {NVIDIA_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=240,
-            )
-            if resp.status_code in (429, 502, 503, 504):
+            try:
+                resp = requests.post(
+                    NIM_API_URL,
+                    headers={
+                        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                    timeout=240,
+                )
+            except requests.RequestException as exc:
+                wait_s = 4 * (2 ** attempt)
+                print(f"[proxy] Network/timeout error on {target} ({exc}); retrying in {wait_s}s...", flush=True)
+                time.sleep(wait_s)
+                last_status = 504
+                last_err = str(exc)[:400]
+                continue
+            if resp.status_code in (429, 500, 502, 503, 504):
                 wait_s = 4 * (2 ** attempt)
                 print(f"[proxy] HTTP {resp.status_code} on {target}; retrying in {wait_s}s...", flush=True)
                 time.sleep(wait_s)
                 last_status = resp.status_code
                 last_err = resp.text[:400]
                 continue
+            if resp.status_code == 404:
+                print(f"[proxy] HTTP 404 on {target}; skipping to next fallback...", flush=True)
+                last_status = 404
+                last_err = resp.text[:400]
+                break
             if not resp.ok:
                 raise HTTPException(status_code=resp.status_code, detail=resp.text[:400])
             data = resp.json()
