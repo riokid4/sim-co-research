@@ -13,6 +13,14 @@ from pydantic import BaseModel
 NIM_API_URL = os.environ.get("NIM_API_URL", "https://integrate.api.nvidia.com/v1/chat/completions")
 NVIDIA_API_KEY = os.environ["NVIDIA_API_KEY"]
 DEFAULT_MODEL = os.environ.get("NIM_MODEL", "moonshotai/kimi-k3.1-pro")
+FALLBACK_MODELS = [
+    m.strip()
+    for m in os.environ.get(
+        "NIM_FALLBACK_MODELS",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b",
+    ).split(",")
+    if m.strip()
+]
 HOST = os.environ.get("NIM_PROXY_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NIM_PROXY_PORT", "8111"))
 
@@ -57,46 +65,52 @@ def resolve_target_model(requested_model: str) -> str:
 
 @app.post("/chat/completions")
 def chat_completions(req: ChatRequest) -> dict[str, Any]:
-    target = resolve_target_model(req.model)
-    payload = {
-        "model": target,
-        "messages": strip_unsupported_video_blocks(req.messages),
-        "temperature": req.temperature,
-        "max_tokens": req.max_tokens,
-    }
+    primary = resolve_target_model(req.model)
+    candidates = [primary] + [m for m in FALLBACK_MODELS if m != primary]
+    cleaned_msgs = strip_unsupported_video_blocks(req.messages)
+    last_status = 503
     last_err = ""
-    for attempt in range(4):
-        resp = requests.post(
-            NIM_API_URL,
-            headers={
-                "Authorization": f"Bearer {NVIDIA_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            timeout=240,
-        )
-        if resp.status_code in (429, 502, 503, 504):
-            wait_s = 5 * (2 ** attempt)
-            print(f"[proxy] HTTP {resp.status_code} from NIM; retrying in {wait_s}s...", flush=True)
-            time.sleep(wait_s)
-            last_err = resp.text[:400]
-            continue
-        if not resp.ok:
-            raise HTTPException(status_code=resp.status_code, detail=resp.text[:400])
-        data = resp.json()
-        choice = (data.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
-        if isinstance(msg.get("content"), str):
-            msg["content"] = re.sub(r"<think>.*?</think>", "", msg["content"], flags=re.DOTALL).strip()
-        usage = data.get("usage", {})
-        finish_reason = choice.get("finish_reason", "stop")
-        print(
-            f"[proxy] model={target} | prompt={usage.get('prompt_tokens')} "
-            f"completion={usage.get('completion_tokens')} done={finish_reason}",
-            flush=True,
-        )
-        return data
-    raise HTTPException(status_code=429, detail=f"NIM rate-limit/transient error after retries: {last_err}")
+    for target in candidates:
+        payload = {
+            "model": target,
+            "messages": cleaned_msgs,
+            "temperature": req.temperature,
+            "max_tokens": req.max_tokens,
+        }
+        for attempt in range(3):
+            resp = requests.post(
+                NIM_API_URL,
+                headers={
+                    "Authorization": f"Bearer {NVIDIA_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=240,
+            )
+            if resp.status_code in (429, 502, 503, 504):
+                wait_s = 4 * (2 ** attempt)
+                print(f"[proxy] HTTP {resp.status_code} on {target}; retrying in {wait_s}s...", flush=True)
+                time.sleep(wait_s)
+                last_status = resp.status_code
+                last_err = resp.text[:400]
+                continue
+            if not resp.ok:
+                raise HTTPException(status_code=resp.status_code, detail=resp.text[:400])
+            data = resp.json()
+            choice = (data.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            if isinstance(msg.get("content"), str):
+                msg["content"] = re.sub(r"<think>.*?</think>", "", msg["content"], flags=re.DOTALL).strip()
+            usage = data.get("usage", {})
+            finish_reason = choice.get("finish_reason", "stop")
+            print(
+                f"[proxy] model={target} | prompt={usage.get('prompt_tokens')} "
+                f"completion={usage.get('completion_tokens')} done={finish_reason}",
+                flush=True,
+            )
+            return data
+        print(f"[proxy] {target} unavailable after retries; trying next fallback...", flush=True)
+    raise HTTPException(status_code=last_status, detail=f"All NIM models unavailable: {last_err}")
 
 
 def main() -> None:
