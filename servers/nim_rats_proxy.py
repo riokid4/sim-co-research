@@ -112,6 +112,8 @@ def chat_completions(req: ChatRequest) -> dict[str, Any]:
             data = resp.json()
             choice = (data.get("choices") or [{}])[0]
             msg = choice.get("message") or {}
+            if msg.get("content") is None:
+                msg["content"] = ""
             if isinstance(msg.get("content"), str):
                 msg["content"] = re.sub(r"<think>.*?</think>", "", msg["content"], flags=re.DOTALL).strip()
             usage = data.get("usage", {})
