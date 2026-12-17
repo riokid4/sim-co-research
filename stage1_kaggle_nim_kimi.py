@@ -35,7 +35,7 @@ NIM_FALLBACK_MODELS = [
     m.strip()
     for m in os.environ.get(
         "NIM_FALLBACK_MODELS",
-        "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b",
+        "nvidia/nemotron-3.5-super-vl-120b-a12b,qwen/qwen4-35b-a3b,thinkingmachines/inkling-2-small,thinkingmachines/inkling-2-mini",
     ).split(",")
     if m.strip()
 ]
@@ -276,17 +276,24 @@ def select_live_nim_model(nvidia_api_key: str) -> str:
     last_err = ""
     for candidate in candidates:
         for attempt in range(3):
-            resp = requests.post(
-                NIM_API_URL,
-                headers={"Authorization": f"Bearer {nvidia_api_key}", "Content-Type": "application/json"},
-                json={"model": candidate, "messages": [{"role": "user", "content": "Reply with OK"}], "temperature": 0.0, "max_tokens": 16},
-                timeout=60,
-            )
+            try:
+                resp = requests.post(
+                    NIM_API_URL,
+                    headers={"Authorization": f"Bearer {nvidia_api_key}", "Content-Type": "application/json"},
+                    json={"model": candidate, "messages": [{"role": "user", "content": "Reply with OK"}], "temperature": 0.0, "max_tokens": 16},
+                    timeout=60,
+                )
+            except requests.RequestException as exc:
+                wait_s = 4 * (2 ** attempt)
+                print(f"[Health] NIM {candidate} network/timeout ({exc}); retrying in {wait_s}s...", flush=True)
+                time.sleep(wait_s)
+                last_err = f"{candidate}: {exc}"
+                continue
             if resp.ok:
                 reply = resp.json()["choices"][0]["message"]["content"].strip()
                 print(f"[Health] NVIDIA NIM live ({candidate}): {reply}", flush=True)
                 return candidate
-            if resp.status_code in (429, 502, 503, 504):
+            if resp.status_code in (429, 500, 502, 503, 504):
                 wait_s = 4 * (2 ** attempt)
                 print(f"[Health] NIM {candidate} returned HTTP {resp.status_code}; retrying in {wait_s}s...", flush=True)
                 time.sleep(wait_s)
