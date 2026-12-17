@@ -39,7 +39,6 @@ PINNED_SUBMODULES = {
 }
 
 SAM3_FP16_TARGETS = [
-    "rats/third_party/sam3/sam3/perflib/fused.py",
     "rats/third_party/sam3/sam3/model/sam3_tracking_predictor.py",
     "rats/third_party/sam3/sam3/model/sam3_video_inference.py",
     "rats/serving/launch_sam3_server.py",
