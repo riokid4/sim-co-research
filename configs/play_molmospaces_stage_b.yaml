@@ -66,8 +66,8 @@ env:
       benchmark_dir: rats/benchmarks/molmospaces/capx_rats_play_disjoint_from_eval40
       max_steps: 4000
       enable_render: true
-      max_joint_step_rad: 0.08
-      move_max_steps: 200
+      max_joint_step_rad: 0.12
+      move_max_steps: 80
       reset_physical_state: true
       randomize_agentview: false
       use_recorded_cameras: true
@@ -107,6 +107,8 @@ env:
       - If a mask looks wrong, simplify the description and retry before moving.
       - Use numpy only if you import it explicitly.
       - Keep the policy concise (<= 80 non-empty lines) and prefer short compositions of existing skills/primitives.
+      - For grasps: relax select_top_down_grasp(..., vertical_threshold=0.5) for flat objects or horizontal handles, and fall back to grasps[int(np.argmax(scores))] if None.
+      - For collision-free motion: move to an 8 cm pre-grasp standoff before moving to the grasp pose, add +2 cm Z clearance on flat surface objects, and pull drawers along their outward face normal rather than toward the camera.
 
       You may write python code comments for reasoning but ONLY write
       executable Python code and do not wrap it in code fences.
