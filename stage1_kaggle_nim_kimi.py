@@ -233,8 +233,8 @@ def ensure_venv(venv_dir: Path, python_version: str, packages: list[str], extra_
     return str(py_bin)
 
 
-def bootstrap_molmospaces_assets(ms_py: str, ms_env: dict[str, str]) -> None:
-    code = """
+def bootstrap_molmospaces_assets(ms_py: str, ms_env: dict[str, str], min_scenes: int = 4) -> None:
+    code = f"""
 import json, logging
 from pathlib import Path
 from molmo_spaces.molmo_spaces_constants import get_resource_manager, get_scenes, resource_manager_log_level
@@ -261,7 +261,7 @@ for ep in eps:
     sp = str(entry.get("ceiling") or entry.get("base")) if isinstance(entry, dict) else str(entry)
     if sp and sp not in seen:
         seen.append(sp)
-    if len(seen) >= 4:
+    if len(seen) >= {int(min_scenes)}:
         break
 for sp in seen:
     install_scene_with_objects_and_grasps_from_path(sp)
@@ -409,7 +409,7 @@ def main() -> None:
         "MUJOCO_EGL_DEVICE_ID": "0",
         "PYTHONPATH": f"{RATS_DIR}:{RATS_DIR}/rats/third_party/molmospaces",
     }
-    bootstrap_molmospaces_assets(ms_py, ms_env)
+    bootstrap_molmospaces_assets(ms_py, ms_env, min_scenes=max(4, NUM_ITERATIONS + 2))
 
     services = ServiceManager()
     try:
@@ -491,9 +491,12 @@ def main() -> None:
         write_proxy_route_marker()
 
         OUT_DIR.mkdir(parents=True, exist_ok=True)
-        if RESUME_FROM_DIR and Path(RESUME_FROM_DIR).exists():
-            print(f"[Resume] Restoring prior run state from {RESUME_FROM_DIR} -> {OUT_DIR}", flush=True)
-            shutil.copytree(RESUME_FROM_DIR, OUT_DIR, dirs_exist_ok=True)
+        if RESUME_FROM_DIR:
+            resume_src = Path(RESUME_FROM_DIR)
+            if not resume_src.is_dir():
+                raise FileNotFoundError(f"RATS_RESUME_FROM_DIR does not exist: {resume_src}")
+            print(f"[Resume] Restoring prior run state from {resume_src} -> {OUT_DIR}", flush=True)
+            shutil.copytree(resume_src, OUT_DIR, dirs_exist_ok=True)
 
         hosted_tag = f"hosted/{active_nim_model}"
         rats_env = {
